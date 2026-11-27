@@ -451,7 +451,7 @@ public:
             out.reason="retime";
             out.retimed=true;
             ++stats_.retimed;
-            stats_.lastSnapMs=double(out.realPts100ns-b100ns)/10000.0;
+            stats_.lastSnapMs=displayPaced?0.0:double(out.realPts100ns-b100ns)/10000.0;
             stats_.lastGuardMs=0.0;
             stats_.lastGuardPeriods=0;
             stats_.lastGenerated=0;
@@ -506,7 +506,7 @@ public:
         out.realSlot=slotB;
         if(config_.cadence==FixedTargetCadence::Fixed){
             out.realPts100ns=slotTime(slotB)+guard;
-            stats_.lastSnapMs=double(out.realPts100ns-guard-b100ns)/10000.0;
+            stats_.lastSnapMs=displayPaced?0.0:double(out.realPts100ns-guard-b100ns)/10000.0;
         }else stats_.lastSnapMs=0.0;
         // The hold actually added to the output. A display-paced pair keeps its
         // lattice offsets for the books but never waits for them, so what it adds

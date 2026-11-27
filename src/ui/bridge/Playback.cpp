@@ -145,7 +145,9 @@ QString QmlPlayerBridge::afgStatusText() const {
     lines << tr("目标 %1 FPS · 输出节奏 %2%3")
                  .arg(a.targetFps, 0, 'f', 0)
                  .arg(a.latencyCadence ? tr("低延迟") : tr("固定网格"))
-                 .arg(a.latencyCadence ? QString()
+                 // A pair the display paces is never held, so both numbers are zero
+                 // and the parenthetical would be a claim about a delay nothing pays.
+                 .arg(a.latencyCadence || a.guardMs <= 0.0 ? QString()
                                        : tr("（真实帧最多晚 %1 ms，另加前瞻 %2 ms）").arg(a.snapMs, 0, 'f', 1).arg(a.guardMs, 0, 'f', 1));
     // Source, generated and submit are three different measurements; the target
     // rate is never shown in their place.
