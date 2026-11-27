@@ -285,7 +285,9 @@ public:
     // drops the wait, keeping the timestamps for the deadline books.
     // Any other ratio (50 on 60, 60 on 144) keeps the hold: only the panel's own
     // period can space the output without one.
-    void setDisplayRefresh(double hz){if(std::isfinite(hz)&&hz>=1.0&&hz<=1000.0)displayHz_=hz;}
+    // 0 clears it again: a file has a media clock to land on, and presenting its
+    // frames early would only put the picture ahead of the sound.
+    void setDisplayRefresh(double hz){displayHz_=(std::isfinite(hz)&&hz>=1.0&&hz<=1000.0)?hz:0.0;}
     // Extra lookahead periods on top of the one-interval base (0..3). The engine
     // derives this from the measured lateness of the frames it actually
     // presented, so the delay is the smallest one that measurement calls for

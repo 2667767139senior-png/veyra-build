@@ -256,6 +256,18 @@ static int main_display_paced_tests() {
         check(retimed, "60 Hz panel, 60 -> 60: still retimed, not bypassed");
         check(paced, "60 Hz panel, 60 -> 60: retimed pairs are display-paced too");
     }
+    // Clearing the rate is how the engine says "this source has a media clock":
+    // file playback must keep landing on its own timestamps.
+    {
+        FixedTargetScheduler s;
+        s.configure(config(60.0));
+        s.setDisplayRefresh(60.0);
+        s.setDisplayRefresh(0.0);
+        const auto pairs = run(s, std::vector<double>(5, 1000.0 / 30.0));
+        bool paced = false;
+        for (const auto& p : pairs) if (p.plan.displayPaced) paced = true;
+        check(!paced, "a cleared panel rate stops the display-paced path (file playback)");
+    }
     // A panel much faster than the target must not trigger any of this.
     {
         FixedTargetScheduler s;

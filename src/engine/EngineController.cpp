@@ -3277,7 +3277,8 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                     // all: at a target equal to the refresh the swapchain spaces
                     // the output, and scheduling it as well only adds the hold
                     // (see FixedTargetScheduler::setDisplayRefresh).
-                    fixedTarget.setDisplayRefresh(displayFgTestHz>0?displayFgTestHz:presenter->displayRefreshHz());
+                    // Live only: a file has a media clock and must land on it.
+                    fixedTarget.setDisplayRefresh(isCapture?(displayFgTestHz>0?displayFgTestHz:presenter->displayRefreshHz()):0.0);
                     if(std::isfinite(lastProcessedPtsMs)&&pts>lastProcessedPtsMs)
                         fixedPlan=fixedTarget.plan(int64_t(std::llround(lastProcessedPtsMs*10000.0)),
                                                    int64_t(std::llround(pts*10000.0)),pairContentFps);
@@ -4106,7 +4107,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                             const auto decisionTime=host100ns();
                             // A display-paced pair hands the spacing to the panel, so
                             // nothing in it is held for its slot (see the wait below).
-                            const bool displayPacedPair=fixedPlanPtr&&fixedPlanPtr->displayPaced;
+                            const bool displayPacedPair=isCapture&&fixedPlanPtr&&fixedPlanPtr->displayPaced;
                             const bool generationExpired=generated&&(isCapture?timeline.expired(item.pts100ns,decisionTime,generatedGrace):!fileAwaitingVideo&&previewGeneratedExpired(nowMs(),itemPtsMs));
                             // XeSS shares the producer queue; native no-FG capture has an explicit GPU-side fence wait.
                             const bool early=submitThenPresent&&!generated&&!watch->ready;
