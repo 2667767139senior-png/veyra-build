@@ -182,52 +182,54 @@ static int main_retime_tests() {
     return 0;
 }
 
-// The panel as the clock. At a target equal to the refresh the swapchain spaces
-// the output, so a lookahead can only add the delay it was meant to spend on
-// spacing. This is the operating point that made the mode feel slower than the
-// plain multiplier: 30 -> 60 on a 60 Hz panel paid a full 33.3 ms guard.
+// The panel as the clock. At a target equal to the refresh the swapchain already
+// spaces the output, so the scheduler flags the pair and the engine stops holding
+// it for its slot. The plan itself must not move: admission and expiry still read
+// one deadline, and a deadline ahead of the frame is what keeps a slow pair from
+// being dropped. 30 -> 60 on a 60 Hz panel is the operating point that made the
+// mode feel slower than the plain multiplier: one input interval of hold, 33.3 ms.
 static int main_display_paced_tests() {
     {
-        FixedTargetScheduler s;
-        s.configure(config(60.0));
-        s.setDisplayRefresh(60.0);
-        const auto pairs = run(s, std::vector<double>(120, 1000.0 / 30.0));
-        bool noGuard = true, keepTimestamp = true, planned = true, anyBypass = false;
-        unsigned generated = 0;
-        for (const auto& p : pairs) {
-            if (p.plan.guard100ns != 0) noGuard = false;
-            if (p.plan.realPts100ns != 0) keepTimestamp = false;
-            if (!p.plan.displayPaced) planned = false;
-            if (p.plan.bypass) anyBypass = true;
-            generated += p.plan.count;
+        std::vector<double> spans(120, 1000.0 / 30.0);
+        FixedTargetScheduler grid, display;
+        grid.configure(config(60.0));
+        display.configure(config(60.0));
+        display.setDisplayRefresh(60.0);
+        const auto plain = run(grid, spans);
+        const auto paced = run(display, spans);
+
+        bool samePlan = true, flagged = true, never = true;
+        for (size_t i = 0; i < plain.size(); ++i) {
+            const auto& x = plain[i].plan;
+            const auto& y = paced[i].plan;
+            if (x.count != y.count || x.realPts100ns != y.realPts100ns ||
+                x.guard100ns != y.guard100ns || x.outputMultiplier != y.outputMultiplier) samePlan = false;
+            for (unsigned k = 0; k < x.count; ++k)
+                if (x.pts100ns[k] != y.pts100ns[k] || x.timestep[k] != y.timestep[k]) samePlan = false;
+            if (!y.displayPaced) flagged = false;
+            if (x.displayPaced) never = false;
         }
-        check(planned, "60 Hz panel, 60 target: every pair is display-paced");
-        check(noGuard, "60 Hz panel, 60 target: no lookahead at all");
-        check(keepTimestamp, "60 Hz panel, 60 target: the real frame keeps its own timestamp (no snap)");
-        check(!anyBypass, "60 Hz panel, 60 target: pacing is a real plan, not a bypass");
-        // The frames are still inserted: the panel does the spacing, not the count.
-        // One per pair at 30 -> 60; a tick of quantization may occasionally ask for
-        // the second slot, so the bound is not exact.
-        check(generated >= pairs.size() && generated <= pairs.size() + 4,
-              "60 Hz panel, 30->60: still one generated frame per pair (the count is unchanged)");
-        check(s.stats().displayPaced == pairs.size(), "every display-paced pair is counted");
+        check(samePlan, "60 Hz panel, 60 target: the schedule is untouched (only the wait is dropped)");
+        check(flagged, "60 Hz panel, 60 target: every pair is flagged display-paced");
+        check(never, "an unknown panel rate never flags a pair");
+        check(paced.front().plan.guard100ns > ms(30.0),
+              "the lattice still carries its one-interval lookahead for the deadline books");
+        check(display.stats().displayPaced == paced.size(), "every display-paced pair is counted");
+        // The number the panel shows is what the output really pays.
+        check(display.stats().lastGuardMs == 0.0, "a display-paced pair reports no added hold");
+        check(grid.stats().lastGuardMs > 30.0, "the same pair without a matching panel reports the hold");
     }
-    // Any other target keeps the lattice and its lookahead: 50 on a 60 Hz panel is
-    // not a rate the panel can space (20 ms is not a multiple of 16.7 ms).
+    // Any other target keeps the hold: 50 on a 60 Hz panel is not a rate the panel
+    // can space (20 ms is not a multiple of 16.7 ms), so the grid must keep it.
     {
         FixedTargetScheduler s;
         s.configure(config(50.0));
         s.setDisplayRefresh(60.0);
         const auto pairs = run(s, std::vector<double>(60, 1000.0 / 30.0));
-        bool guard = true, snapped = true, paced = false;
-        for (const auto& p : pairs) {
-            if (p.plan.guard100ns <= 0) guard = false;
-            if (p.plan.realPts100ns <= p.b) snapped = false;
-            if (p.plan.displayPaced) paced = true;
-        }
+        bool paced = false;
+        for (const auto& p : pairs) if (p.plan.displayPaced) paced = true;
         check(!paced, "60 Hz panel, 50 target: the grid still owns the clock");
-        check(guard, "60 Hz panel, 50 target: the lookahead is still taken");
-        check(snapped, "60 Hz panel, 50 target: the real frame still snaps onto the lattice");
+        check(s.stats().lastGuardMs > 30.0, "60 Hz panel, 50 target: the hold is still reported");
     }
     // 60 on a 59.94 panel is the same physical situation: the panel is the clock.
     {
@@ -239,20 +241,20 @@ static int main_display_paced_tests() {
         for (const auto& p : pairs) if (!p.plan.displayPaced) paced = false;
         check(paced, "59.94 Hz panel, 60 target: still display-paced");
     }
-    // A retimed source keeps its own timestamp too: the half period of snap it
-    // used to take is another hold the panel already performs.
+    // A retimed source is flagged too: it has no generated frame to wait for, but
+    // it does have a snap, and the panel already performs that hold.
     {
         FixedTargetScheduler s;
         s.configure(config(60.0));
         s.setDisplayRefresh(60.0);
         const auto pairs = run(s, std::vector<double>(60, 1000.0 / 60.0), ms(1000), 60.0);
-        bool retimed = true, noSnap = true;
+        bool retimed = true, paced = true;
         for (const auto& p : pairs) {
             if (!reasonIs(p.plan, "retime")) retimed = false;
-            if (p.plan.realPts100ns != 0) noSnap = false;
+            if (!p.plan.displayPaced) paced = false;
         }
         check(retimed, "60 Hz panel, 60 -> 60: still retimed, not bypassed");
-        check(noSnap, "60 Hz panel, 60 -> 60: retiming takes no snap when the panel paces");
+        check(paced, "60 Hz panel, 60 -> 60: retimed pairs are display-paced too");
     }
     // A panel much faster than the target must not trigger any of this.
     {

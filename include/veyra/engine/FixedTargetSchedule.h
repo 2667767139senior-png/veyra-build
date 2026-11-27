@@ -37,7 +37,7 @@ namespace veyra::engine {
 //    (20 ms at 50 FPS). Cadence::Latency turns snapping off for the cost of an
 //    uneven union of grid slots and real timestamps.
 //  - No added latency at all when the panel runs at the target: there the
-//    swapchain is the grid, so a pair takes neither lookahead nor snap
+//    swapchain is the grid, so a pair is never held for its slot
 //    (FixedTargetPlan::displayPaced). At 30 -> 60 on a 60 Hz panel the hold this
 //    removes is a full 33.3 ms -- the number that made this mode feel slower than
 //    the plain multiplier.
@@ -203,9 +203,10 @@ struct FixedTargetPlan {
     // one batch in three still missed by ~7 ms.
     int64_t guard100ns=0;
     // True when the panel itself runs at the target rate, so the swapchain spaces
-    // the output and this pair takes no lookahead and no snap (see plan). The
-    // engine must not expire these frames against their slot either: their slot
-    // is deliberately behind the moment they exist.
+    // the output and the engine must not hold these frames for their slot (see
+    // plan). The timestamps keep their lattice and lookahead, because admission
+    // and expiry need one deadline and a deadline ahead of the frame is what
+    // keeps a slow pair from being dropped; only the WAIT is dropped.
     bool displayPaced=false;
     bool bypass=false;
     // True when this pair is presented on the lattice with no generation because the
@@ -277,13 +278,13 @@ public:
     //
     // At a target equal to the refresh the swapchain is already the grid: one
     // present is shown per refresh, so a pair's frames leave the moment they exist
-    // and the display spaces them for free. Scheduling them onto their own slots
-    // there can only add latency - it holds every frame until a time the panel was
-    // going to wait for anyway - and the measurement of that hold is the
-    // one-interval lookahead (33.3 ms at 30 -> 60 on a 60 Hz panel). With the
-    // refresh known, plan() drops both the lookahead and the snap for that case.
-    // Any other ratio (50 on 60, 60 on 144) keeps the clock: only the panel's own
-    // period can space the output without a hold.
+    // and the display spaces them for free. Waiting for their slots there can only
+    // add latency - it holds every frame until a time the panel was going to wait
+    // for anyway - and that hold is one input interval (33.3 ms at 30 -> 60 on a
+    // 60 Hz panel). With the refresh known, plan() flags the pair and the engine
+    // drops the wait, keeping the timestamps for the deadline books.
+    // Any other ratio (50 on 60, 60 on 144) keeps the hold: only the panel's own
+    // period can space the output without one.
     void setDisplayRefresh(double hz){if(std::isfinite(hz)&&hz>=1.0&&hz<=1000.0)displayHz_=hz;}
     // Extra lookahead periods on top of the one-interval base (0..3). The engine
     // derives this from the measured lateness of the frames it actually
@@ -390,10 +391,13 @@ public:
             periodTicks_=static_cast<int64_t>(std::llround(period));
             refreshGuard();
         }
-        // The latency policy keeps the source clock, so it takes no lookahead (its
-        // output is the union of two clocks by design); neither does a pair the
-        // display is already spacing.
-        const int64_t guard=config_.cadence==FixedTargetCadence::Fixed&&!displayPaced?guardTicks_:0;
+        // The latency policy keeps the source clock and takes no lookahead (its
+        // output is the union of two clocks by design). A display-paced pair keeps
+        // the same lookahead in its timestamps: the engine still needs one deadline
+        // for admission and expiry, and a deadline ahead of the frame is exactly
+        // what stops it from being dropped. What it does not take is the WAIT - see
+        // FixedTargetPlan::displayPaced.
+        const int64_t guard=config_.cadence==FixedTargetCadence::Fixed?guardTicks_:0;
         out.guard100ns=guard;
         const auto slotTime=[&](long long index){
             return origin_+static_cast<int64_t>(std::llround(double(index)*period));
@@ -442,15 +446,12 @@ public:
             // this adds is the snap itself, 0..one period.
             out.count=0u;out.outputMultiplier=1u;
             out.realSlot=slotB;
-            // A display-paced pair keeps the frame's own timestamp: the lattice
-            // point is at or after b by at most half a period, and holding for it
-            // is the delay this path exists to drop.
-            out.realPts100ns=displayPaced?0:slotTime(slotB);
+            out.realPts100ns=slotTime(slotB);
             out.guard100ns=0;
             out.reason="retime";
             out.retimed=true;
             ++stats_.retimed;
-            stats_.lastSnapMs=out.realPts100ns>0?double(out.realPts100ns-b100ns)/10000.0:0.0;
+            stats_.lastSnapMs=double(out.realPts100ns-b100ns)/10000.0;
             stats_.lastGuardMs=0.0;
             stats_.lastGuardPeriods=0;
             stats_.lastGenerated=0;
@@ -503,13 +504,14 @@ public:
         for(unsigned i=0;i<found;++i){out.pts100ns[i]=pts[first+i]+guard;out.timestep[i]=steps[first+i];out.slotIndex[i]=lastSlot_+1+first+i;}
         out.outputMultiplier=found+1u;
         out.realSlot=slotB;
-        if(config_.cadence==FixedTargetCadence::Fixed&&!displayPaced){
+        if(config_.cadence==FixedTargetCadence::Fixed){
             out.realPts100ns=slotTime(slotB)+guard;
             stats_.lastSnapMs=double(out.realPts100ns-guard-b100ns)/10000.0;
         }else stats_.lastSnapMs=0.0;
-        stats_.lastGuardMs=double(guard)/10000.0;
-        // A display-paced pair takes no lookahead, so the log must not report the
-        // base the anchor computed for the lattice it is not using.
+        // The hold actually added to the output. A display-paced pair keeps its
+        // lattice offsets for the books but never waits for them, so what it adds
+        // is zero and the panel must read zero.
+        stats_.lastGuardMs=displayPaced?0.0:double(guard)/10000.0;
         if(displayPaced)stats_.lastGuardPeriods=0;
         lastSlot_=slotB;
         out.reason=found?"grid":"none";

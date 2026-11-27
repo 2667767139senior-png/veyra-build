@@ -4104,11 +4104,10 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                             if(stop_||(paused_&&!seekPreviewPending)||seekSeconds_>=0)return {State::Complete};
                             const double itemPtsMs=double(item.pts100ns)/10000;
                             const auto decisionTime=host100ns();
-                            // A display-paced pair is deliberately behind its slot: the
-                            // panel spaces it, so its tolerance covers the interval
-                            // instead of the 10 ms the scheduled grid allows.
+                            // A display-paced pair hands the spacing to the panel, so
+                            // nothing in it is held for its slot (see the wait below).
                             const bool displayPacedPair=fixedPlanPtr&&fixedPlanPtr->displayPaced;
-                            const bool generationExpired=generated&&(isCapture?timeline.expired(item.pts100ns,decisionTime,generatedGrace+(displayPacedPair?kDisplayPacedGrace100ns:0)):!fileAwaitingVideo&&previewGeneratedExpired(nowMs(),itemPtsMs));
+                            const bool generationExpired=generated&&(isCapture?timeline.expired(item.pts100ns,decisionTime,generatedGrace):!fileAwaitingVideo&&previewGeneratedExpired(nowMs(),itemPtsMs));
                             // XeSS shares the producer queue; native no-FG capture has an explicit GPU-side fence wait.
                             const bool early=submitThenPresent&&!generated&&!watch->ready;
                             observeFrameReady(*watch,s.next);
@@ -4152,7 +4151,14 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                                 if(fixedTarget.config().enabled)++afgSlotsDroppedLate;
                                 ++generatedDropDeadline;++s.dropped;++s.handled;++s.next;s.deadlineStart.reset();s.capacityStart.reset();continue;}
                             if(!s.deadlineStart)s.deadlineStart=Clock::now();
-                            if(isCapture){if(host100ns()<timeline.deadline(item.pts100ns))return {State::Pending,timeline.deadline(item.pts100ns),timeline.paced()&&!presenter->providerOwnedPresentation()};}
+                            // The one wait that turns a schedule into latency. A
+                            // display-paced pair skips it: at a target equal to the
+                            // refresh the panel starts a refresh per present anyway,
+                            // so holding here would delay the frame by exactly the
+                            // interval the panel was going to space it by. The
+                            // timestamps keep their lattice, which is what admission
+                            // and expiry are checked against.
+                            if(isCapture&&!displayPacedPair){if(host100ns()<timeline.deadline(item.pts100ns))return {State::Pending,timeline.deadline(item.pts100ns),timeline.paced()&&!presenter->providerOwnedPresentation()};}
                             else if(!fileAwaitingVideo){
                                 if(audioStarted)audioPipe.videoReady(itemPtsMs);
                                 if(nowMs()+.25<itemPtsMs)return {State::Pending,now+std::min<int64_t>(10000,int64_t((itemPtsMs-nowMs())*10000/playbackRate))};

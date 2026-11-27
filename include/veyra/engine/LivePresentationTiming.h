@@ -155,14 +155,6 @@ private:
 // its own callback gives. A late callback must not expire more frames than it did.
 inline constexpr int64_t kLiveGeneratedGrace100ns=100000;
 inline int64_t liveGeneratedGrace100ns(int64_t callback,int64_t anchor){return kLiveGeneratedGrace100ns+std::max<int64_t>(0,callback-anchor);}
-// A display-paced pair (the panel runs at the target, so the swapchain spaces the
-// output) takes no lookahead, which means its generated frames exist while their
-// slot is already behind them by up to one input interval minus one period - 16.7 ms
-// at 30 -> 60 on a 60 Hz panel, 25 ms at 24 -> 60. Expiring them against that slot
-// would delete exactly the frames the mode exists to produce, so their tolerance
-// covers the interval as well. Bounded on purpose: a frame this stale is still
-// dropped instead of shown.
-inline constexpr int64_t kDisplayPacedGrace100ns=400000;
 // Live VFG 2X: a generated frame is ready base + model time after the callback,
 // its real frame is due an interval + base after it, and the panel shows one of
 // them per refresh. With model time above half the interval they are closer than
