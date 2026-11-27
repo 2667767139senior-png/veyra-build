@@ -4158,7 +4158,12 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                             // interval the panel was going to space it by. The
                             // timestamps keep their lattice, which is what admission
                             // and expiry are checked against.
-                            if(isCapture&&!displayPacedPair){if(host100ns()<timeline.deadline(item.pts100ns))return {State::Pending,timeline.deadline(item.pts100ns),timeline.paced()&&!presenter->providerOwnedPresentation()};}
+                            if(isCapture){
+                                // Skipping the wait must not fall through to the file
+                                // branch: that one waits on the media clock, which a
+                                // capture PTS is not on, and nothing would ever present.
+                                if(!displayPacedPair&&host100ns()<timeline.deadline(item.pts100ns))return {State::Pending,timeline.deadline(item.pts100ns),timeline.paced()&&!presenter->providerOwnedPresentation()};
+                            }
                             else if(!fileAwaitingVideo){
                                 if(audioStarted)audioPipe.videoReady(itemPtsMs);
                                 if(nowMs()+.25<itemPtsMs)return {State::Pending,now+std::min<int64_t>(10000,int64_t((itemPtsMs-nowMs())*10000/playbackRate))};
@@ -4172,7 +4177,10 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                             int64_t capInterval=0;
                             if(presentationEffective.enabled||presentationEffective.outputRate==OutputRateMode::Custom){
                                 const auto interval=std::max<int64_t>(1,int64_t(sourceIntervalMs*10000/playbackRate)/std::max(1u,batch.batch.count));
-                                const auto mediaDeadline=isCapture?timeline.cadenceDeadline(item.pts100ns,optionalNow):fileAwaitingVideo?optionalNow:optionalNow+int64_t((itemPtsMs-nowMs())*10000/playbackRate);
+                                // The same hold exists a second time in this block when a presentation
+                                // mode is on. A display-paced pair must not be held here
+                                // either; a Custom output-rate cap still applies.
+                                const auto mediaDeadline=isCapture?(displayPacedPair?optionalNow:timeline.cadenceDeadline(item.pts100ns,optionalNow)):fileAwaitingVideo?optionalNow:optionalNow+int64_t((itemPtsMs-nowMs())*10000/playbackRate);
                                 // Media time is the deadline. The old "even" mode
                                 // added a spacing floor on top; it measured as a
                                 // no-op because production already lands within
