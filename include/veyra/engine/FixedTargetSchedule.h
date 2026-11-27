@@ -374,8 +374,13 @@ public:
         // the swapchain do the spacing. See setDisplayRefresh for why this is both
         // lower latency and still even. The 1% band covers 60 on a 59.94 panel,
         // which is the same physical situation (the panel, not us, is the clock).
-        const bool displayPaced=config_.cadence==FixedTargetCadence::Fixed&&
-            std::isfinite(displayHz_)&&config_.targetFps>0.0&&
+        // The cadence policy does not enter here: at 1:1 there is nothing for a
+        // hold to buy, so neither policy gets one. Measured on a 59.94 Hz panel,
+        // 30 -> 60, 1440p: capture-to-present P95 66.9 ms with the hold, 14.9 ms
+        // without, against 32.5 ms for the plain 2X multiplier - the mode this was
+        // being compared against, and one that presents its frames in exactly the
+        // same burst.
+        const bool displayPaced=std::isfinite(displayHz_)&&config_.targetFps>0.0&&
             displayHz_>=config_.targetFps*0.99&&displayHz_<=config_.targetFps*1.01;
         out.displayPaced=displayPaced;
         if(displayPaced)++stats_.displayPaced;

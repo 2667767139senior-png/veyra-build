@@ -78,6 +78,11 @@ struct AfgStatus {
     bool active=false;
     double targetFps=0;
     bool latencyCadence=false;
+    // The panel runs at the target, so the swapchain spaces the output and the
+    // pair is never held for its slot. The interval percentiles below then
+    // describe presents queued as the frames were produced, not the cadence the
+    // panel shows, so the panel must not read them as an acceptance metric.
+    bool displayPaced=false;
     double periodMs=0;
     // The engine's smoothed INPUT rate the scheduler planned against, and the rate
     // of frames it actually inserted per second of picture. Neither is a display

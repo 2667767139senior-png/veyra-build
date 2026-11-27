@@ -219,6 +219,17 @@ static int main_display_paced_tests() {
         check(display.stats().lastGuardMs == 0.0, "a display-paced pair reports no added hold");
         check(grid.stats().lastGuardMs > 30.0, "the same pair without a matching panel reports the hold");
     }
+    // A latency-cadence pair at 1:1 is display-paced as well: it asked for no
+    // hold already, and this is what makes the real frame obey that.
+    {
+        FixedTargetScheduler s;
+        s.configure(config(60.0, 0, FixedTargetCadence::Latency));
+        s.setDisplayRefresh(60.0);
+        const auto pairs = run(s, std::vector<double>(10, 1000.0 / 30.0));
+        bool paced = true;
+        for (const auto& p : pairs) if (!p.plan.displayPaced) paced = false;
+        check(paced, "latency cadence at 1:1 is display-paced too");
+    }
     // Any other target keeps the hold: 50 on a 60 Hz panel is not a rate the panel
     // can space (20 ms is not a multiple of 16.7 ms), so the grid must keep it.
     {

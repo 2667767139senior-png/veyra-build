@@ -3760,6 +3760,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                         afg.active=true;afg.blocked.clear();
                         afg.targetFps=targetFps;
                         afg.latencyCadence=options.settings.fgFixedTarget.cadence==FixedTargetCadence::Latency;
+                        afg.displayPaced=displayPacedNow;
                         afg.periodMs=targetFps>0.5?1000.0/targetFps:0.0;
                         afg.sourceFps=pairContentFps;
                         afg.generatedFps=afgRateFps;

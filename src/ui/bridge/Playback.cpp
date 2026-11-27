@@ -144,7 +144,8 @@ QString QmlPlayerBridge::afgStatusText() const {
     QStringList lines;
     lines << tr("目标 %1 FPS · 输出节奏 %2%3")
                  .arg(a.targetFps, 0, 'f', 0)
-                 .arg(a.latencyCadence ? tr("低延迟") : tr("固定网格"))
+                 .arg(a.latencyCadence ? tr("低延迟")
+                                       : a.displayPaced ? tr("固定网格 · 显示器步进") : tr("固定网格"))
                  // A pair the display paces is never held, so both numbers are zero
                  // and the parenthetical would be a claim about a delay nothing pays.
                  .arg(a.latencyCadence || a.guardMs <= 0.0 ? QString()
@@ -161,7 +162,10 @@ QString QmlPlayerBridge::afgStatusText() const {
                      .arg(a.offCadence).arg(a.paceSamples);
     // Deviation from the target period, which is what "uniform" means. A mean of
     // exactly 20 ms with a P95 of 7 ms is the failure this line makes visible.
-    if (a.paceSamples > 8)
+    // A display-paced output is presented as it is produced, so the interval
+    // between presents is the burst shape and not the cadence the panel shows.
+    // Judging it against the target period would fail every pair by construction.
+    if (a.paceSamples > 8 && !a.displayPaced)
         lines << tr("间隔偏差 P50 %1 · P95 %2 · P99 %3 ms（相对 %4 ms，验收线 1 / 2 ms）")
                      .arg(a.devP50Ms, 0, 'f', 2).arg(a.devP95Ms, 0, 'f', 2).arg(a.devP99Ms, 0, 'f', 2)
                      .arg(a.periodMs, 0, 'f', 1);
