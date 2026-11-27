@@ -13782,19 +13782,6 @@
    "ru": "VSync: 1-кадровая очередь дисплея, ждет обновления перед чтением кадра"
   },
   {
-   "zh": "固定网格：屏幕队列 1 帧",
-   "src": "src/engine/VideoPresenter.cpp",
-   "zh-TW": "固定網格：螢幕佇列 1 幀",
-   "en": "Fixed grid: 1-frame display queue",
-   "ja": "固定グリッド：画面キュー 1 フレーム",
-   "ko": "고정 그리드: 디스플레이 대기열 1프레임",
-   "es": "Rejilla fija: cola de pantalla de 1 marco",
-   "fr": "Grille fixe : file d'attente d'affichage de 1 image",
-   "de": "Festes Raster: 1-Frame-Anzeigewarteschlange",
-   "pt-BR": "Grade fixa: fila de exibição de 1 quadro",
-   "ru": "Фиксированная сетка: 1-кадровая очередь дисплея"
-  },
-  {
    "zh": "垂直同步：屏幕队列控制不可用",
    "src": "src/engine/VideoPresenter.cpp",
    "zh-TW": "垂直同步：螢幕佇列控制不可用",

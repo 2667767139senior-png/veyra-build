@@ -3273,6 +3273,11 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                 // editing them mid-play does NOT bump it. Compare the struct instead.
                 if(!(fixedTarget.config()==options.settings.fgFixedTarget))fixedTarget.configure(options.settings.fgFixedTarget);
                 if(fixedEligible){
+                    // The panel's own rate decides whether the grid is needed at
+                    // all: at a target equal to the refresh the swapchain spaces
+                    // the output, and scheduling it as well only adds the hold
+                    // (see FixedTargetScheduler::setDisplayRefresh).
+                    fixedTarget.setDisplayRefresh(displayFgTestHz>0?displayFgTestHz:presenter->displayRefreshHz());
                     if(std::isfinite(lastProcessedPtsMs)&&pts>lastProcessedPtsMs)
                         fixedPlan=fixedTarget.plan(int64_t(std::llround(lastProcessedPtsMs*10000.0)),
                                                    int64_t(std::llround(pts*10000.0)),pairContentFps);
@@ -3603,6 +3608,12 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                 if(processed)lastProcessedPtsMs=pts;
                 if(processed&&fixedPlanPtr&&host100ns()>=nextFixedTargetLog){
                     const auto pace=afgPace.summary();
+                    // A display-paced pair hands the spacing to the panel, so its
+                    // presents are queued back-to-back and the interval between them
+                    // is not a measure of the output cadence. Neither the deviation
+                    // readout nor the queue watchdog can judge it; the slot ledger
+                    // and the drop counters can.
+                    const bool displayPacedNow=fixedPlanPtr->displayPaced;
                     if(pace.samples>8){
                         // The shape, not just the percentiles: a 27/13 alternation has
                         // a perfect mean and two peaks, and only the histogram says so.
@@ -3622,7 +3633,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                         // means it is the queue, not an outlier: give the depth
                         // back for this playback rather than keep paying for a
                         // smoothing feature with stutter.
-                        if(presenter->tightDisplayQueue()){
+                        if(presenter->tightDisplayQueue()&&!displayPacedNow){
                             const double periodMs=1000.0/std::max(1.0,options.settings.fgFixedTarget.targetFps);
                             if(pace.devP95>std::max(1.0,periodMs*0.5)){
                                 if(++tightQueueBadWindows>=2){
@@ -3689,7 +3700,13 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                     // fix: adding a period would shift the whole output and buy nothing,
                     // which is exactly the delay this path exists to avoid.
                     const bool retimedNow=fixedPlanPtr!=nullptr&&fixedPlanPtr->retimed;
-                    if(configFixedCadence&&guardWarm&&haveSamples&&!retimedNow){
+                    // A display-paced pair is late against its own slot on purpose -
+                    // the panel, not this grid, is spacing the output - so lateness
+                    // here measures nothing and a period bought for it would be pure
+                    // delay. Hand any previously bought period back instead: the
+                    // recipe changed, so it no longer applies.
+                    if(displayPacedNow&&guardExtra){guardExtra=0;}
+                    if(configFixedCadence&&guardWarm&&haveSamples&&!retimedNow&&!displayPacedNow){
                         if(worstLate>AfgLateness::kLateMs){
                             if(afgLoadCap>1u){
                                 --afgLoadCap;afgLoadCleanWindows=0;afgGuardCleanWindows=0;
@@ -3781,9 +3798,10 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                     for(unsigned i=0;i<fixedPlanPtr->count&&i<4;++i)
                         slots+=std::format("{}{:.3f}@{:.3f}ms",i?",":"",
                             fixedPlanPtr->timestep[i],double(fixedPlanPtr->pts100ns[i])/10000.0);
-                    veyra::log::info("fixed-target",std::format("revision={} mode=afg targetFps={:.2f} cadence={} buffer={} contentFps={:.2f} sourceMs={:.3f} periodMs={:.3f} frames={} timestep[{}/{}]={} realSlotMs={:.3f} snapMs={:.3f} guardMs={:.3f} guardPeriods={} guardExtra={} lateGenP95Ms={:.3f} lateRealP95Ms={:.3f} generatedFps={:.2f} fgGpuP95Ms={:.3f} loadCap={} bypass={} reason={} intervals={} generated={} droppedCap={} droppedNear={} droppedLoad={} loadLimitedPairs={} resyncs={} bypassLong={} bypassAtTarget={} bypassOff={} retimed={} (frames = generated frames this pair; timestep[i]@ms = VFG Timestep and grid presentation time; realSlotMs = presentation time of the real frame; snapMs = delay the fixed cadence added to it; guardMs/guardPeriods = lookahead added to every frame, base one input interval plus the measured extra; lateGen/lateRealP95Ms = how late the last window's output frames reached Present against their own slot, the quantity the lookahead loop regulates; loadCap = frames per pair the measured GPU cost affords, applied only when below maxRuns; generatedFps is measured, not the target; retimed = pairs presented on the lattice with no generation because the source already runs at the target, the only AFG path that costs no lookahead)",
+                    veyra::log::info("fixed-target",std::format("revision={} mode=afg targetFps={:.2f} cadence={} paced={} buffer={} contentFps={:.2f} sourceMs={:.3f} periodMs={:.3f} frames={} timestep[{}/{}]={} realSlotMs={:.3f} snapMs={:.3f} guardMs={:.3f} guardPeriods={} guardExtra={} lateGenP95Ms={:.3f} lateRealP95Ms={:.3f} generatedFps={:.2f} fgGpuP95Ms={:.3f} loadCap={} bypass={} reason={} intervals={} generated={} droppedCap={} droppedNear={} droppedLoad={} loadLimitedPairs={} resyncs={} bypassLong={} bypassAtTarget={} bypassOff={} retimed={} displayPaced={} (frames = generated frames this pair; timestep[i]@ms = VFG Timestep and grid presentation time; realSlotMs = presentation time of the real frame; snapMs = delay the fixed cadence added to it; guardMs/guardPeriods = lookahead added to every frame, base one input interval plus the measured extra; lateGen/lateRealP95Ms = how late the last window's output frames reached Present against their own slot, the quantity the lookahead loop regulates - see paced, which makes that quantity meaningless; loadCap = frames per pair the measured GPU cost affords, applied only when below maxRuns; generatedFps is measured, not the target; retimed = pairs presented on the lattice with no generation because the source already runs at the target; displayPaced = the panel runs at the target so the swapchain spaces the output: no lookahead, no snap, guardMs 0 even in the fixed cadence)",
                         options.settings.revision,options.settings.fgFixedTarget.targetFps,
                         options.settings.fgFixedTarget.cadence==FixedTargetCadence::Latency?"latency":"fixed",
+                        fixedPlanPtr->displayPaced?"display":fixedPlanPtr->retimed?"retime":"grid",
                         options.settings.fgFixedTarget.buffer==FixedTargetBufferPolicy::Tight?"tight":
                         options.settings.fgFixedTarget.buffer==FixedTargetBufferPolicy::Relaxed?"relaxed":"balanced",
                         pairContentFps,st.lastSpanMs,st.lastPeriodMs,
@@ -3791,7 +3809,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                         double(fixedPlanPtr->realPts100ns>0?fixedPlanPtr->realPts100ns:0)/10000.0,st.lastSnapMs,st.lastGuardMs,
                         st.lastGuardPeriods,fixedTarget.guardExtraPeriods(),lateGen.p95,lateReal.p95,
                         afgRateFps,fgP95,fixedTarget.effectiveMaxRuns(),
-                        fixedPlanPtr->bypass?1:0,fixedPlanPtr->reason,st.intervals,st.generated,st.droppedCap,st.droppedNear,st.droppedLoad,st.loadLimitedPairs,st.resyncs,st.bypassLong,st.bypassAtTarget,st.bypassOff,st.retimed));
+                        fixedPlanPtr->bypass?1:0,fixedPlanPtr->reason,st.intervals,st.generated,st.droppedCap,st.droppedNear,st.droppedLoad,st.loadLimitedPairs,st.resyncs,st.bypassLong,st.bypassAtTarget,st.bypassOff,st.retimed,st.displayPaced));
                     // Per-slot ledger, one line per second. Every slot the grid asked
                     // for is in exactly one column, so "was the target actually
                     // filled" needs no averaging: planned - real - generated - dropped
@@ -4086,7 +4104,11 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                             if(stop_||(paused_&&!seekPreviewPending)||seekSeconds_>=0)return {State::Complete};
                             const double itemPtsMs=double(item.pts100ns)/10000;
                             const auto decisionTime=host100ns();
-                            const bool generationExpired=generated&&(isCapture?timeline.expired(item.pts100ns,decisionTime,generatedGrace):!fileAwaitingVideo&&previewGeneratedExpired(nowMs(),itemPtsMs));
+                            // A display-paced pair is deliberately behind its slot: the
+                            // panel spaces it, so its tolerance covers the interval
+                            // instead of the 10 ms the scheduled grid allows.
+                            const bool displayPacedPair=fixedPlanPtr&&fixedPlanPtr->displayPaced;
+                            const bool generationExpired=generated&&(isCapture?timeline.expired(item.pts100ns,decisionTime,generatedGrace+(displayPacedPair?kDisplayPacedGrace100ns:0)):!fileAwaitingVideo&&previewGeneratedExpired(nowMs(),itemPtsMs));
                             // XeSS shares the producer queue; native no-FG capture has an explicit GPU-side fence wait.
                             const bool early=submitThenPresent&&!generated&&!watch->ready;
                             observeFrameReady(*watch,s.next);

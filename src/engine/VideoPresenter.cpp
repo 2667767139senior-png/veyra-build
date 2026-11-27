@@ -940,35 +940,27 @@ PresentationSettings VideoPresenter::configurePresentation(gfx::D3D12DeviceConte
     // there would throttle presents to the refresh, the wait they avoid.
     // AFG fixed grid at or below the refresh: the grid, not the panel, owns the
     // cadence, so a three-deep DXGI queue cannot improve scheduling - it can only
-    // hold frames that have nowhere to go, and every queued frame is latency that
-    // no counter here can see (display-stats says so itself: it cannot tell
-    // present from scanout).
-    // The depth alone is not enough: an eight-run A/B at 59.94 Hz showed
-    // presentsAhead=2 and an identical callbackToPresentReturn whether the depth
-    // was 3 or 1, because nothing was waiting on the latency object - the same
-    // finding as the latency-min B3 probe noted below. The object is what enforces
-    // the depth, so this mode arms it even under tearing and the engine waits for
-    // display capacity before Present, exactly as it does under VSync. What the
-    // grid already sleeps for is the slot; this waits for the buffer to come back.
-    // Above the refresh the deep queue stays and nothing waits: there the source
-    // really can outrun the panel and Present must absorb that instead of blocking.
-    // VEYRA_TEST_TEARING_QUEUE_OFF=1 keeps the old three-deep, never-waiting queue
-    // for A/B runs.
+    // hold frames that have nowhere to go, and every queued frame is a refresh
+    // period of latency (two of them at 60 Hz: ~33 ms on top of a measured
+    // callbackToPresentReturn of 33.7 ms in retiming, which is the whole budget).
+    // One frame, and no wait: the grid already sleeps to its slot, and arming the
+    // latency object here would add a second throttle over that sleep.
+    // Above the refresh the deep queue stays: there the source really can outrun
+    // the panel and Present must absorb that instead of blocking.
+    // VEYRA_TEST_TEARING_QUEUE_OFF=1 keeps the old three-deep queue for A/B runs.
     static const bool tightQueueDisabled=GetEnvironmentVariableW(L"VEYRA_TEST_TEARING_QUEUE_OFF",nullptr,0)>0;
     const double queueRefreshHz=displayRefreshHz();
     tightDisplayQueue_=tightDisplayQueueWanted(fixedTargetFps,queueRefreshHz,vsync,vrrSync_,
         tightDisplayQueueAbandoned_,tightQueueDisabled);
     const unsigned unpacedLatency=tightDisplayQueue_?1u:3u;
     queueLatencyVsync_=vsync;queueLatencyTearing_=tearing;
-    // The status line and the UI keep saying 允许撕裂 for this mode; only the depth
-    // and the wait change, and the wait is bounded by the display, not by VSync.
-    const bool paced=(vsync||tightDisplayQueue_)&&sink_.configurePacing(true,vsync,tearing);
+    const bool paced=vsync&&sink_.configurePacing(true,vsync,tearing);
     const bool restored=paced||sink_.configurePacing(false,vsync,tearing,unpacedLatency);
     if(loggedQueueLatency_!=int(unpacedLatency)){
         loggedQueueLatency_=int(unpacedLatency);
-        veyra::log::info("queue-latency",std::format("tight={} fixedTargetFps={:.2f} refreshHz={:.3f} unpacedLatency={} wait={} abandoned={} disabledByEnv={} (fixed grid at or below the refresh keeps the DXGI queue one frame deep and waits for the buffer; above it, or without a fixed target, three frames absorb a late frame instead of blocking Present)",tightDisplayQueue_,fixedTargetFps,queueRefreshHz,unpacedLatency,paced,tightDisplayQueueAbandoned_,tightQueueDisabled));
+        veyra::log::info("queue-latency",std::format("tight={} fixedTargetFps={:.2f} refreshHz={:.3f} unpacedLatency={} abandoned={} disabledByEnv={} (fixed grid at or below the refresh keeps the DXGI queue one frame deep; above it, or without a fixed target, three frames absorb a late frame instead of blocking Present)",tightDisplayQueue_,fixedTargetFps,queueRefreshHz,unpacedLatency,tightDisplayQueueAbandoned_,tightQueueDisabled));
     }
-    const std::wstring queue=tightDisplayQueue_?L"固定网格：屏幕队列 1 帧":paced?(vrrSync_?L"可变刷新：超过屏幕最高刷新时只排 1 帧":L"垂直同步：屏幕队列 1 帧，读帧前等待刷新"):vsync?L"垂直同步：屏幕队列控制不可用":restored?L"":L"显示队列恢复失败";
+    const std::wstring queue=paced?(vrrSync_?L"可变刷新：超过屏幕最高刷新时只排 1 帧":L"垂直同步：屏幕队列 1 帧，读帧前等待刷新"):tightDisplayQueue_?L"固定网格：屏幕队列 1 帧":vsync?L"垂直同步：屏幕队列控制不可用":restored?L"":L"显示队列恢复失败";
     std::wstring cap;
     if(followDisplay)cap=std::format(L"输出上限：跟随显示器 {:.0f} Hz",requested.customFps);
     else if(requested.outputRate==OutputRateMode::Custom)cap=std::format(L"输出上限：{:.3f} FPS",requested.customFps);

@@ -36,6 +36,11 @@ namespace veyra::engine {
 //  - Bounded latency: snapping up delays a real frame by at most one period
 //    (20 ms at 50 FPS). Cadence::Latency turns snapping off for the cost of an
 //    uneven union of grid slots and real timestamps.
+//  - No added latency at all when the panel runs at the target: there the
+//    swapchain is the grid, so a pair takes neither lookahead nor snap
+//    (FixedTargetPlan::displayPaced). At 30 -> 60 on a 60 Hz panel the hold this
+//    removes is a full 33.3 ms -- the number that made this mode feel slower than
+//    the plain multiplier.
 //  - No debt: a stall, a long interval or a lost slot is dropped, never repaid,
 //    so the queue cannot grow after a hiccup.
 //  - No drift: slot times are computed from the origin, never accumulated.
@@ -197,6 +202,11 @@ struct FixedTargetPlan {
     // the base gave 26.7 ms of lead against a measured 24-30 ms graph time, so
     // one batch in three still missed by ~7 ms.
     int64_t guard100ns=0;
+    // True when the panel itself runs at the target rate, so the swapchain spaces
+    // the output and this pair takes no lookahead and no snap (see plan). The
+    // engine must not expire these frames against their slot either: their slot
+    // is deliberately behind the moment they exist.
+    bool displayPaced=false;
     bool bypass=false;
     // True when this pair is presented on the lattice with no generation because the
     // source already arrives at the target (see plan). The lookahead loop must not
@@ -222,6 +232,10 @@ public:
         // arrives at the target rate (see plan). Not a bypass: the real frame still
         // snaps, which is the whole point -- the lattice absorbs its jitter.
         uint64_t retimed=0;
+        // Pairs that took no lookahead because the display runs at the target rate
+        // (see plan). Their latency is the pair's own interval, exactly what the
+        // multiplier path costs.
+        uint64_t displayPaced=0;
         // Slots removed because the measured VFG cost said the GPU could not take
         // them. This is the number the load adaptation exists to make visible.
         uint64_t droppedLoad=0,loadLimitedPairs=0;
@@ -247,9 +261,11 @@ public:
     void reset(){
         // The measured extra survives a reset: a device or frame reset is exactly
         // when the output would otherwise stall for the two seconds it takes the
-        // loop to climb back to a lookahead this hardware already needed.
-        const auto config=config_;const unsigned extra=requestedExtra_;
-        *this=FixedTargetScheduler{};config_=config;requestedExtra_=extra;
+        // loop to climb back to a lookahead this hardware already needed. The
+        // panel's rate survives too - it is a property of the display, not of the
+        // graph that was just rebuilt.
+        const auto config=config_;const unsigned extra=requestedExtra_;const double display=displayHz_;
+        *this=FixedTargetScheduler{};config_=config;requestedExtra_=extra;displayHz_=display;
     }
     // Measured load cap: the engine sets this from VFG's own per-frame GPU cost
     // (the Fg1 stage P95) once a second. 0 disables the artificial cap, and the
@@ -257,6 +273,18 @@ public:
     // lower the count the rate asked for - a target the GPU can meet is never
     // reduced by a measurement, only by a real cost that does not fit.
     void setLoadCap(unsigned cap){loadCap_=cap;}
+    // The panel's refresh rate, published by the engine (0 = not known yet).
+    //
+    // At a target equal to the refresh the swapchain is already the grid: one
+    // present is shown per refresh, so a pair's frames leave the moment they exist
+    // and the display spaces them for free. Scheduling them onto their own slots
+    // there can only add latency - it holds every frame until a time the panel was
+    // going to wait for anyway - and the measurement of that hold is the
+    // one-interval lookahead (33.3 ms at 30 -> 60 on a 60 Hz panel). With the
+    // refresh known, plan() drops both the lookahead and the snap for that case.
+    // Any other ratio (50 on 60, 60 on 144) keeps the clock: only the panel's own
+    // period can space the output without a hold.
+    void setDisplayRefresh(double hz){if(std::isfinite(hz)&&hz>=1.0&&hz<=1000.0)displayHz_=hz;}
     // Extra lookahead periods on top of the one-interval base (0..3). The engine
     // derives this from the measured lateness of the frames it actually
     // presented, so the delay is the smallest one that measurement calls for
@@ -339,6 +367,15 @@ public:
             anchored_=false;return out;
         }
         const double period=double(kFixedTargetUnit)/config_.targetFps;
+        // The panel runs at the target: present as soon as a frame exists and let
+        // the swapchain do the spacing. See setDisplayRefresh for why this is both
+        // lower latency and still even. The 1% band covers 60 on a 59.94 panel,
+        // which is the same physical situation (the panel, not us, is the clock).
+        const bool displayPaced=config_.cadence==FixedTargetCadence::Fixed&&
+            std::isfinite(displayHz_)&&config_.targetFps>0.0&&
+            displayHz_>=config_.targetFps*0.99&&displayHz_<=config_.targetFps*1.01;
+        out.displayPaced=displayPaced;
+        if(displayPaced)++stats_.displayPaced;
         if(!anchored_){
             // The first real frame of a run owns slot 0: the output clock starts
             // where the picture does, so no slot is ever in the past.
@@ -354,8 +391,9 @@ public:
             refreshGuard();
         }
         // The latency policy keeps the source clock, so it takes no lookahead (its
-        // output is the union of two clocks by design).
-        const int64_t guard=config_.cadence==FixedTargetCadence::Fixed?guardTicks_:0;
+        // output is the union of two clocks by design); neither does a pair the
+        // display is already spacing.
+        const int64_t guard=config_.cadence==FixedTargetCadence::Fixed&&!displayPaced?guardTicks_:0;
         out.guard100ns=guard;
         const auto slotTime=[&](long long index){
             return origin_+static_cast<int64_t>(std::llround(double(index)*period));
@@ -404,12 +442,15 @@ public:
             // this adds is the snap itself, 0..one period.
             out.count=0u;out.outputMultiplier=1u;
             out.realSlot=slotB;
-            out.realPts100ns=slotTime(slotB);
+            // A display-paced pair keeps the frame's own timestamp: the lattice
+            // point is at or after b by at most half a period, and holding for it
+            // is the delay this path exists to drop.
+            out.realPts100ns=displayPaced?0:slotTime(slotB);
             out.guard100ns=0;
             out.reason="retime";
             out.retimed=true;
             ++stats_.retimed;
-            stats_.lastSnapMs=double(out.realPts100ns-b100ns)/10000.0;
+            stats_.lastSnapMs=out.realPts100ns>0?double(out.realPts100ns-b100ns)/10000.0:0.0;
             stats_.lastGuardMs=0.0;
             stats_.lastGuardPeriods=0;
             stats_.lastGenerated=0;
@@ -462,11 +503,14 @@ public:
         for(unsigned i=0;i<found;++i){out.pts100ns[i]=pts[first+i]+guard;out.timestep[i]=steps[first+i];out.slotIndex[i]=lastSlot_+1+first+i;}
         out.outputMultiplier=found+1u;
         out.realSlot=slotB;
-        if(config_.cadence==FixedTargetCadence::Fixed){
+        if(config_.cadence==FixedTargetCadence::Fixed&&!displayPaced){
             out.realPts100ns=slotTime(slotB)+guard;
             stats_.lastSnapMs=double(out.realPts100ns-guard-b100ns)/10000.0;
         }else stats_.lastSnapMs=0.0;
         stats_.lastGuardMs=double(guard)/10000.0;
+        // A display-paced pair takes no lookahead, so the log must not report the
+        // base the anchor computed for the lattice it is not using.
+        if(displayPaced)stats_.lastGuardPeriods=0;
         lastSlot_=slotB;
         out.reason=found?"grid":"none";
         stats_.lastGenerated=found;
@@ -506,6 +550,7 @@ private:
     unsigned requestedExtra_=0;
     unsigned appliedExtra_=0;
     unsigned loadCap_=0;
+    double displayHz_=0.0;
 };
 
 // Measures what actually left the presenter, which is the only number that

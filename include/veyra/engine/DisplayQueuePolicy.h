@@ -15,11 +15,9 @@
 // being absorbed, which is stutter rather than latency.
 //
 // Kept free of the sink so the rule can be tested without a device. The caller
-// pairs it with SetMaximumFrameLatency(1) *and* the frame-latency waitable: a
-// depth of 1 alone changes nothing, because DXGI only limits how far Present can
-// run ahead while something waits on that object. Measured: eight paired runs at
-// 59.94 Hz gave presentsAhead=2 and the same callbackToPresentReturn with the
-// depth at 3 and at 1, with no waiter in either.
+// pairs it with SetMaximumFrameLatency(1) and, deliberately, no latency wait:
+// the grid owns the clock, and arming the waitable object here would add a
+// second throttle over the sleep the grid already does.
 // Not constexpr: std::isfinite is only constexpr from C++23 and this target is C++20.
 namespace veyra::engine {
 

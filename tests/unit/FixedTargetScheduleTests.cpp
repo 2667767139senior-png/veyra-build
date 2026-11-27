@@ -182,7 +182,93 @@ static int main_retime_tests() {
     return 0;
 }
 
+// The panel as the clock. At a target equal to the refresh the swapchain spaces
+// the output, so a lookahead can only add the delay it was meant to spend on
+// spacing. This is the operating point that made the mode feel slower than the
+// plain multiplier: 30 -> 60 on a 60 Hz panel paid a full 33.3 ms guard.
+static int main_display_paced_tests() {
+    {
+        FixedTargetScheduler s;
+        s.configure(config(60.0));
+        s.setDisplayRefresh(60.0);
+        const auto pairs = run(s, std::vector<double>(120, 1000.0 / 30.0));
+        bool noGuard = true, keepTimestamp = true, planned = true, anyBypass = false;
+        unsigned generated = 0;
+        for (const auto& p : pairs) {
+            if (p.plan.guard100ns != 0) noGuard = false;
+            if (p.plan.realPts100ns != 0) keepTimestamp = false;
+            if (!p.plan.displayPaced) planned = false;
+            if (p.plan.bypass) anyBypass = true;
+            generated += p.plan.count;
+        }
+        check(planned, "60 Hz panel, 60 target: every pair is display-paced");
+        check(noGuard, "60 Hz panel, 60 target: no lookahead at all");
+        check(keepTimestamp, "60 Hz panel, 60 target: the real frame keeps its own timestamp (no snap)");
+        check(!anyBypass, "60 Hz panel, 60 target: pacing is a real plan, not a bypass");
+        // The frames are still inserted: the panel does the spacing, not the count.
+        // One per pair at 30 -> 60; a tick of quantization may occasionally ask for
+        // the second slot, so the bound is not exact.
+        check(generated >= pairs.size() && generated <= pairs.size() + 4,
+              "60 Hz panel, 30->60: still one generated frame per pair (the count is unchanged)");
+        check(s.stats().displayPaced == pairs.size(), "every display-paced pair is counted");
+    }
+    // Any other target keeps the lattice and its lookahead: 50 on a 60 Hz panel is
+    // not a rate the panel can space (20 ms is not a multiple of 16.7 ms).
+    {
+        FixedTargetScheduler s;
+        s.configure(config(50.0));
+        s.setDisplayRefresh(60.0);
+        const auto pairs = run(s, std::vector<double>(60, 1000.0 / 30.0));
+        bool guard = true, snapped = true, paced = false;
+        for (const auto& p : pairs) {
+            if (p.plan.guard100ns <= 0) guard = false;
+            if (p.plan.realPts100ns <= p.b) snapped = false;
+            if (p.plan.displayPaced) paced = true;
+        }
+        check(!paced, "60 Hz panel, 50 target: the grid still owns the clock");
+        check(guard, "60 Hz panel, 50 target: the lookahead is still taken");
+        check(snapped, "60 Hz panel, 50 target: the real frame still snaps onto the lattice");
+    }
+    // 60 on a 59.94 panel is the same physical situation: the panel is the clock.
+    {
+        FixedTargetScheduler s;
+        s.configure(config(60.0));
+        s.setDisplayRefresh(60000.0 / 1001.0);
+        const auto pairs = run(s, std::vector<double>(30, 1000.0 / 30.0));
+        bool paced = true;
+        for (const auto& p : pairs) if (!p.plan.displayPaced) paced = false;
+        check(paced, "59.94 Hz panel, 60 target: still display-paced");
+    }
+    // A retimed source keeps its own timestamp too: the half period of snap it
+    // used to take is another hold the panel already performs.
+    {
+        FixedTargetScheduler s;
+        s.configure(config(60.0));
+        s.setDisplayRefresh(60.0);
+        const auto pairs = run(s, std::vector<double>(60, 1000.0 / 60.0), ms(1000), 60.0);
+        bool retimed = true, noSnap = true;
+        for (const auto& p : pairs) {
+            if (!reasonIs(p.plan, "retime")) retimed = false;
+            if (p.plan.realPts100ns != 0) noSnap = false;
+        }
+        check(retimed, "60 Hz panel, 60 -> 60: still retimed, not bypassed");
+        check(noSnap, "60 Hz panel, 60 -> 60: retiming takes no snap when the panel paces");
+    }
+    // A panel much faster than the target must not trigger any of this.
+    {
+        FixedTargetScheduler s;
+        s.configure(config(60.0));
+        s.setDisplayRefresh(144.0);
+        const auto pairs = run(s, std::vector<double>(30, 1000.0 / 30.0));
+        bool paced = false;
+        for (const auto& p : pairs) if (p.plan.displayPaced) paced = true;
+        check(!paced, "144 Hz panel, 60 target: the grid still owns the clock");
+    }
+    return 0;
+}
+
 int main() {
+    main_display_paced_tests();
     main_retime_tests();
 
     // 30 -> 50: the shipped default. 200 generated frames per 300 pairs, and the
